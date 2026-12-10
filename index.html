@@ -6321,7 +6321,11 @@ function ecAdjustNamePrice(prod, price) {
   // 마카롱 1단 절반 보정: 가격이 이미 정상 등록된 색상은 제외 목록에 추가
   // 2026-09-28 수정: 실제 상품명은 "마카롱엘로우1단"(P053)인데 목록엔 "옐로우"만 있어서
   // 노랑 1단만 단가가 절반으로 전송되던 문제 → 실제 표기 추가 (옐로우는 이름이 바뀔 경우 대비해 유지)
-  var macaronHalvingExceptions = ['마카롱퍼플1단', '마카롱엘로우1단', '마카롱옐로우1단', '마카롱초코1단', '마카롱로즈1단', '마카롱그린1단'];
+  var macaronHalvingExceptions = ['마카롱퍼플1단', '마카롱엘로우1단', '마카롱옐로우1단', '마카롱초코1단', '마카롱로즈1단', '마카롱그린1단', '마카롱딸기1단', '마카롱망고1단'];
+  // 2026-12-10 수정: 로즈→딸기, 엘로우→망고로 이름을 바꾸자 제외목록(이름 기준)에서 빠져 단가가 절반(37,000→18,500)으로 나감.
+  // 이름을 또 바꿔도 안 풀리게 기존 5색 1단은 상품ID로도 제외함 (P051 딸기/로즈, P053 망고/엘로우, P055 퍼플, P057 그린, P059 초코)
+  var macaronHalvingExceptPids = ['P051', 'P053', 'P055', 'P057', 'P059'];
+  if (prod && macaronHalvingExceptPids.indexOf(prod.id) !== -1) return {name: cleanName, price: adjPrice};
   if (tierMatch && tierMatch[1] === '1' && rawName.indexOf('마카롱') !== -1 && price && macaronHalvingExceptions.indexOf(rawName) === -1) {
     adjPrice = Math.round(price / 2);
   }
