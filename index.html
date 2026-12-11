@@ -179,6 +179,8 @@ tr:hover td{background:#fafafa;}
   <div class="nav-item" onclick="go('stock')">📋 재고 현황</div>
   <!-- 2026-10-22 추가: 주간 출고 분석 -->
   <div class="nav-item" onclick="go('weekly')">📈 주간 출고 분석</div>
+  <!-- 2026-12-11 추가: 주간 입고 분석 (dailyInbound 기준) -->
+  <div class="nav-item" onclick="go('weeklyIn')">📦 주간 입고 분석</div>
   <div class="nav-section">설정</div>
   <div class="nav-item" onclick="go('orders')">📝 출고지시서</div>
   <div class="nav-item" onclick="go('templates')">📅 요일 템플릿</div>
@@ -919,7 +921,7 @@ function isNoStock(pid) {
 
 // ── NAVIGATION ────────────────────────────────────────────────
 // 2026-10-05 수정: 메뉴/제목에서 (부장님) 삭제
-var TITLES = {dashboard:'📊 대시보드',inbound:'📦 입고 (생산라인)',outbound:'🚚 출고',stock:'📋 재고 현황',orders:'📝 출고지시서',templates:'📅 요일 템플릿',clients:'🏢 거래처 관리',products:'🏷️ 제품 관리',logs:'🕐 입출고 로그',labelChange:'🏷️ 라벨교체',ecount:'📤 이카운트 전송',weekly:'📈 주간 출고 분석',check:'🩺 데이터 점검'};
+var TITLES = {dashboard:'📊 대시보드',inbound:'📦 입고 (생산라인)',outbound:'🚚 출고',stock:'📋 재고 현황',orders:'📝 출고지시서',templates:'📅 요일 템플릿',clients:'🏢 거래처 관리',products:'🏷️ 제품 관리',logs:'🕐 입출고 로그',labelChange:'🏷️ 라벨교체',ecount:'📤 이카운트 전송',weekly:'📈 주간 출고 분석',weeklyIn:'📦 주간 입고 분석',check:'🩺 데이터 점검'};
 
 function go(page) {
   if(S.page === 'inbound' && page !== 'inbound') { clearInterval(_ibPollTimer); clearInterval(_ibMultPollTimer); }
@@ -945,7 +947,8 @@ function render() {
     case 'logs':      c.innerHTML = pgLogs(); setTimeout(function(){loadLogs();fillLogProdList();},40); break;
     case 'labelChange': c.innerHTML = pgLabelChange(); setTimeout(function(){fillLcProdList();loadLabelChanges();},40); break; // 2026-10-13 추가: 라벨교체 기록
     case 'ecount':    c.innerHTML = pgEcount(); break;
-    case 'weekly':    c.innerHTML = pgWeekly(); setTimeout(afterWeekly,40); break; // 2026-10-22 추가: 주간 출고 분석
+    case 'weekly':    if(WK.mode!=='out'){WK.mode='out';WK.rows=[];WK.orderDays=0;} c.innerHTML = pgWeekly(); setTimeout(afterWeekly,40); break; // 2026-10-22 추가: 주간 출고 분석
+    case 'weeklyIn':  if(WK.mode!=='in'){WK.mode='in';WK.rows=[];WK.orderDays=0;} c.innerHTML = pgWeekly(); setTimeout(afterWeekly,40); break; // 2026-12-11 추가: 주간 입고 분석 (같은 화면을 입고 모드로)
   }
   c.scrollTop = prevScrollTop;
   setTimeout(function(){ c.scrollTop = prevScrollTop; }, 0);
@@ -958,7 +961,11 @@ function render() {
 // 날짜별 orders 문서만 읽음(선택한 주 7건 + 전주 7건) → logs(2만건+)를 안 읽으므로 일일 읽기 한도에 거의 영향 없음.
 // 수량 기준: 출고지시서 수량(qty). "완료된 것만" 체크 시 실제 출고 처리된 수량(scanned)만 셈.
 // 단위: orderUnitDivisor가 있는 제품은 재고 단위로 환산(제품관리 예정출고와 같은 방식).
-var WK = {start:null, cache:{}, cat:'전체', q:'', sort:'total', doneOnly:false, rows:[]};
+var WK = {start:null, cache:{}, cat:'전체', q:'', sort:'total', doneOnly:false, rows:[], mode:'out'};
+// 2026-12-11 추가: 주간 입고 분석 — 같은 화면/함수를 mode='in'으로 재사용. 데이터는 dailyInbound(날짜·품목별 입고 합계, 입고취소는 음수로 반영)
+// → 한 주 읽기량 = 그 주 입고 품목 수(하루 수십 건) 수준이라 logs를 안 읽음
+function wkIn(){ return WK.mode==='in'; }
+function wkW(o,i){ return wkIn()?i:o; } // 화면 문구: 출고/입고
 var WK_DAYS = ['월','화','수','목','금','토','일'];
 var WK_UNIT_COLOR = {'판':'#3f3f46','봉':'#9b59b6','개':'#e67e22','박스':'#2980b9'};
 function wkFmt(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
@@ -968,19 +975,37 @@ function wkAdd(d,n){ var x=new Date(d.getFullYear(),d.getMonth(),d.getDate()); x
 function wkNum(n){ n=Math.round(n*100)/100; return String(n).replace(/\B(?=(\d{3})+(?!\d))/g,','); }
 
 async function wkLoad(monday){
-  var s=wkFmt(monday), e=wkFmt(wkAdd(monday,6));
-  if(WK.cache[s]) return WK.cache[s];
+  var s=wkFmt(monday), e=wkFmt(wkAdd(monday,6)), ck=WK.mode+'|'+s;
+  if(WK.cache[ck]) return WK.cache[ck];
+  if(wkIn()){
+    var isnap=await db.collection('dailyInbound').where('date','>=',s).where('date','<=',e).get();
+    var ir={}; isnap.forEach(function(d){ var x=d.data()||{}; if(!x.date||!x.pid) return; (ir[x.date]=ir[x.date]||[]).push({pid:x.pid,pname:x.pname||'',qty:x.qty||0}); });
+    WK.cache[ck]=ir;
+    return ir;
+  }
   var snap=await db.collection('orders')
     .where(firebase.firestore.FieldPath.documentId(),'>=',s)
     .where(firebase.firestore.FieldPath.documentId(),'<=',e).get();
   var r={}; snap.forEach(function(d){ r[d.id]=d.data(); });
-  WK.cache[s]=r;
+  WK.cache[ck]=r;
   return r;
 }
 
 // orders(한 주) → {pid: {pid,name,cat,unit,days:[7],total,clients:{}}}
 function wkAgg(orders){
   var out={};
+  if(wkIn()){
+    Object.keys(orders).forEach(function(ds){
+      var di=(wkParse(ds).getDay()+6)%7;
+      (orders[ds]||[]).forEach(function(it){
+        if(!it.pid||!it.qty) return;
+        var p=S.prods.find(function(x){return x.id===it.pid;});
+        if(!out[it.pid]) out[it.pid]={pid:it.pid,name:p?p.name:(it.pname||it.pid),cat:p?(p.cat||'기타'):'(삭제된 제품)',unit:(p&&p.unit)||'판',days:[0,0,0,0,0,0,0],total:0,clients:{}};
+        var o=out[it.pid]; o.days[di]+=it.qty; o.total+=it.qty; o.clients[ds]=1; // 입고 모드: clients = 입고한 날짜
+      });
+    });
+    return out;
+  }
   Object.keys(orders).forEach(function(ds){
     var di=(wkParse(ds).getDay()+6)%7;
     var day=orders[ds]||{};
@@ -1021,9 +1046,9 @@ function pgWeekly(){
       '<select id="wk-cat" onchange="WK.cat=this.value;wkDraw()">'+cats.map(function(c){return '<option'+(c===WK.cat?' selected':'')+'>'+lcH(c)+'</option>';}).join('')+'</select>'+
       '<input id="wk-q" type="text" placeholder="제품명 검색" value="'+lcH(WK.q)+'" oninput="WK.q=this.value;wkDraw()" style="min-width:160px;">'+
       '<select id="wk-sort" onchange="WK.sort=this.value;wkDraw()">'+
-        [['total','많이 나간 순'],['cat','분류순'],['up','전주 대비 늘어난 순'],['down','전주 대비 줄어든 순']].map(function(o){return '<option value="'+o[0]+'"'+(o[0]===WK.sort?' selected':'')+'>'+o[1]+'</option>';}).join('')+
+        [['total',wkW('많이 나간 순','많이 들어온 순')],['cat','분류순'],['up','전주 대비 늘어난 순'],['down','전주 대비 줄어든 순']].map(function(o){return '<option value="'+o[0]+'"'+(o[0]===WK.sort?' selected':'')+'>'+o[1]+'</option>';}).join('')+
       '</select>'+
-      '<label style="font-size:.82rem;display:flex;align-items:center;gap:.3rem;"><input type="checkbox" '+(WK.doneOnly?'checked':'')+' onchange="WK.doneOnly=this.checked;wkRun()">완료(실제 출고)된 것만</label>'+
+      (wkIn()?'<span style="font-size:.75rem;color:var(--sub);">기준: 입고(생산라인) 스캔 수량 · 입고취소 차감</span>':'<label style="font-size:.82rem;display:flex;align-items:center;gap:.3rem;"><input type="checkbox" '+(WK.doneOnly?'checked':'')+' onchange="WK.doneOnly=this.checked;wkRun()">완료(실제 출고)된 것만</label>')+
     '</div>'+
     '<div id="wk-body"><div class="card" style="text-align:center;color:#aaa;">⏳ 불러오는 중...</div></div>';
 }
@@ -1039,10 +1064,11 @@ async function wkRun(){
   lbl.textContent=wkFmt(mon)+'(월) ~ '+wkFmt(sun).slice(5)+'(일)';
   var dEl=document.getElementById('wk-date'); if(dEl) dEl.value=wkFmt(mon);
   // 이번 주는 계속 바뀌니까 매번 새로 읽음
-  if(wkFmt(mon)===wkFmt(wkMonday(new Date()))) delete WK.cache[wkFmt(mon)];
+  if(wkFmt(mon)===wkFmt(wkMonday(new Date()))) delete WK.cache[WK.mode+'|'+wkFmt(mon)];
   try{
     var cur=await wkLoad(mon), old=await wkLoad(prev);
     if(wkFmt(WK.start)!==wkFmt(mon)) return; // 그 사이 다른 주로 이동함
+    if((S.page==='weeklyIn')!==wkIn()) return; // 그 사이 출고↔입고 화면을 바꿈
     var a=wkAgg(cur), b=wkAgg(old);
     WK.rows=Object.keys(a).map(function(pid){ var r=a[pid]; r.prev=b[pid]?b[pid].total:0; return r; });
     Object.keys(b).forEach(function(pid){ if(!a[pid]){ var r=b[pid]; WK.rows.push({pid:pid,name:r.name,cat:r.cat,unit:r.unit,days:[0,0,0,0,0,0,0],total:0,clients:{},prev:r.total}); } });
@@ -1078,7 +1104,7 @@ function wkDraw(){
   var body=document.getElementById('wk-body'); if(!body) return;
   var rows=wkFiltered();
   var act=rows.filter(function(r){return r.total>0;});
-  if(!WK.orderDays){ body.innerHTML='<div class="card" style="text-align:center;color:#aaa;padding:2rem;">📭 이 주에는 출고지시서가 없습니다</div>'; return; }
+  if(!WK.orderDays){ body.innerHTML='<div class="card" style="text-align:center;color:#aaa;padding:2rem;">📭 '+wkW('이 주에는 출고지시서가 없습니다','이 주에는 입고 기록이 없습니다')+'</div>'; return; }
 
   // 요약
   var clients={}; act.forEach(function(r){ Object.keys(r.clients).forEach(function(c){clients[c]=1;}); });
@@ -1086,9 +1112,9 @@ function wkDraw(){
   var diff=ptot?Math.round((tot-ptot)/ptot*100):null;
   var tile=function(lbl,val,sub){ return '<div class="card" style="flex:1;min-width:170px;margin:0;"><div style="font-size:.75rem;color:var(--sub);">'+lbl+'</div><div style="font-size:1.25rem;font-weight:700;margin-top:.25rem;">'+val+'</div>'+(sub?'<div style="font-size:.72rem;color:var(--sub);margin-top:.15rem;">'+sub+'</div>':'')+'</div>'; };
   var html='<div style="display:flex;flex-wrap:wrap;gap:.75rem;margin-bottom:1rem;">'+
-    tile('총 출고', wkUnitSum(act), '전주: '+wkUnitSum(rows,'prev'))+
-    tile('출고된 품목', act.length+'개')+
-    tile('거래처', Object.keys(clients).length+'곳')+
+    tile(wkW('총 출고','총 입고'), wkUnitSum(act), '전주: '+wkUnitSum(rows,'prev'))+
+    tile(wkW('출고된 품목','입고된 품목'), act.length+'개')+
+    (wkIn()?tile('입고한 날', Object.keys(clients).length+'일', '월~일 중 입고 기록이 있는 날'):tile('거래처', Object.keys(clients).length+'곳'))+
     tile('전주 대비 (수량 합)', diff==null?'-':'<span style="color:'+(diff>=0?'#16a34a':'#dc2626')+';">'+(diff>=0?'▲ ':'▼ ')+Math.abs(diff)+'%</span>', wkNum(ptot)+' → '+wkNum(tot))+
   '</div>';
 
@@ -1118,18 +1144,18 @@ function wkDraw(){
   var catHtml=catKeys.map(function(c){ return bar(c,catTot[c],cmax,'#16a34a',wkNum(catTot[c])); }).join('')||'<div style="color:#aaa;">없음</div>';
 
   html+='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:1rem;margin-bottom:1rem;">'+
-    '<div class="card" style="margin:0;"><div class="card-title">🏆 많이 나간 제품 TOP 15</div>'+topHtml+
+    '<div class="card" style="margin:0;"><div class="card-title">🏆 '+wkW('많이 나간','많이 들어온')+' 제품 TOP 15</div>'+topHtml+
       '<div style="font-size:.7rem;color:var(--sub);margin-top:.5rem;">색: <span style="color:#3f3f46;">■판</span> <span style="color:#9b59b6;">■봉</span> <span style="color:#e67e22;">■개</span> <span style="color:#2980b9;">■박스</span></div></div>'+
-    '<div class="card" style="margin:0;"><div class="card-title">📅 요일별 출고 (수량 합)</div>'+dayHtml+
+    '<div class="card" style="margin:0;"><div class="card-title">📅 요일별 '+wkW('출고','입고')+' (수량 합)</div>'+dayHtml+
       '<div class="card-title" style="margin-top:1rem;">🗂️ 분류별 (수량 합)</div>'+catHtml+'</div>'+
   '</div>';
 
   // 표
   var cellMax=0; rows.forEach(function(r){ r.days.forEach(function(v){ if(v>cellMax) cellMax=v; }); });
   var c='text-align:center;';
-  html+='<div class="card"><div class="card-title">📋 제품별 주간 출고 ('+rows.length+'개)</div><div style="overflow-x:auto;"><table style="font-size:.8rem;"><thead><tr>'+
+  html+='<div class="card"><div class="card-title">📋 제품별 주간 '+wkW('출고','입고')+' ('+rows.length+'개)</div><div style="overflow-x:auto;"><table style="font-size:.8rem;"><thead><tr>'+
     '<th>#</th><th>제품명</th><th>분류</th>'+WK_DAYS.map(function(d,i){return '<th style="'+c+'">'+d+'<br><span style="font-weight:400;">'+wkFmt(wkAdd(WK.start,i)).slice(5)+'</span></th>';}).join('')+
-    '<th style="'+c+'">합계</th><th style="'+c+'">전주</th><th style="'+c+'">증감</th><th style="'+c+'">거래처</th></tr></thead><tbody>'+
+    '<th style="'+c+'">합계</th><th style="'+c+'">전주</th><th style="'+c+'">증감</th><th style="'+c+'">'+wkW('거래처','입고일')+'</th></tr></thead><tbody>'+
     rows.map(function(r,i){
       var d=r.total-r.prev;
       var dTxt=d===0?'-':'<span style="color:'+(d>0?'#16a34a':'#dc2626')+';font-weight:600;">'+(d>0?'▲':'▼')+wkNum(Math.abs(d))+'</span>';
@@ -1141,7 +1167,7 @@ function wkDraw(){
         '<td style="'+c+'">'+(Object.keys(r.clients).length||'-')+'</td></tr>';
     }).join('')+
   '</tbody></table></div>'+
-  '<div style="font-size:.72rem;color:var(--sub);margin-top:.5rem;">기준: 출고지시서 수량'+(WK.doneOnly?' 중 실제 출고 처리된 수량':'')+' · 주문단위 환산 제품은 재고 단위로 표시</div></div>';
+  '<div style="font-size:.72rem;color:var(--sub);margin-top:.5rem;">'+(wkIn()?'기준: 입고(생산라인) 스캔 수량 합계(dailyInbound) · 입고취소는 차감 · 재고 단위':'기준: 출고지시서 수량'+(WK.doneOnly?' 중 실제 출고 처리된 수량':'')+' · 주문단위 환산 제품은 재고 단위로 표시')+'</div></div>';
 
   body.innerHTML=html;
 }
@@ -1157,7 +1183,8 @@ function wkPrint(tableOnly){
   var clients={}; act.forEach(function(r){ Object.keys(r.clients).forEach(function(c){clients[c]=1;}); });
   var tot=act.reduce(function(s,r){return s+r.total;},0), ptot=rows.reduce(function(s,r){return s+r.prev;},0);
   var diff=ptot?Math.round((tot-ptot)/ptot*100):null;
-  var filt=[]; if(WK.cat!=='전체') filt.push('분류: '+WK.cat); if(WK.q) filt.push('검색: '+WK.q); if(WK.doneOnly) filt.push('완료된 것만');
+  var filt=[]; if(WK.cat!=='전체') filt.push('분류: '+WK.cat); if(WK.q) filt.push('검색: '+WK.q); if(WK.doneOnly&&!wkIn()) filt.push('완료된 것만');
+  var IO=wkW('출고','입고');
   var bar=function(label,val,max,color,txt){
     return '<div class="bar"><div class="bl">'+lcH(label)+'</div><div class="bt"><div style="width:'+(val?Math.max(2,val/max*100):0)+'%;background:'+color+';"></div></div><div class="bv">'+txt+'</div></div>'; };
   var charts='';
@@ -1167,15 +1194,15 @@ function wkPrint(tableOnly){
     var dmax=Math.max.apply(null,dayTot)||1;
     var catTot={}; act.forEach(function(r){ catTot[r.cat]=(catTot[r.cat]||0)+r.total; });
     var ck=Object.keys(catTot).sort(function(x,y){return catTot[y]-catTot[x];}), cmax=ck.length?catTot[ck[0]]:1;
-    charts='<div class="grid"><div class="box"><div class="bt2">🏆 많이 나간 제품 TOP 15</div>'+
+    charts='<div class="grid"><div class="box"><div class="bt2">🏆 '+wkW('많이 나간','많이 들어온')+' 제품 TOP 15</div>'+
       top.map(function(r){return bar(r.name,r.total,tmax,WK_UNIT_COLOR[r.unit]||'#3f3f46',wkNum(r.total)+r.unit);}).join('')+'</div>'+
-      '<div class="box"><div class="bt2">📅 요일별 출고 (수량 합)</div>'+
+      '<div class="box"><div class="bt2">📅 요일별 '+IO+' (수량 합)</div>'+
       dayTot.map(function(v,i){return bar(WK_DAYS[i]+' '+wkFmt(wkAdd(mon,i)).slice(5),v,dmax,'#2563eb',v?wkNum(v):'-');}).join('')+
       '<div class="bt2" style="margin-top:8px;">🗂️ 분류별 (수량 합)</div>'+
       ck.map(function(c){return bar(c,catTot[c],cmax,'#16a34a',wkNum(catTot[c]));}).join('')+'</div></div>';
   }
   var table='<table><thead><tr><th>#</th><th>제품명</th><th>분류</th>'+WK_DAYS.map(function(d,i){return '<th>'+d+'<br>'+wkFmt(wkAdd(mon,i)).slice(5)+'</th>';}).join('')+
-    '<th>합계</th><th>전주</th><th>증감</th><th>거래처</th></tr></thead><tbody>'+
+    '<th>합계</th><th>전주</th><th>증감</th><th>'+wkW('거래처','입고일')+'</th></tr></thead><tbody>'+
     rows.map(function(r,i){ var d=r.total-r.prev;
       return '<tr><td class="c">'+(i+1)+'</td><td class="n" style="color:'+(WK_UNIT_COLOR[r.unit]||'#222')+';">'+lcH(r.name)+'</td><td class="s">'+lcH(r.cat)+'</td>'+
         r.days.map(function(v){return '<td class="c">'+(v?wkNum(v):'')+'</td>';}).join('')+
@@ -1183,7 +1210,7 @@ function wkPrint(tableOnly){
         '<td class="c" style="color:'+(d>0?'#16a34a':d<0?'#dc2626':'#999')+';">'+(d===0?'-':(d>0?'▲':'▼')+wkNum(Math.abs(d)))+'</td>'+
         '<td class="c">'+(Object.keys(r.clients).length||'-')+'</td></tr>'; }).join('')+'</tbody></table>';
   var w=window.open('','_blank'); if(!w) return toast('팝업이 차단됐어요. 팝업 허용 후 다시 눌러주세요','err');
-  w.document.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>주간 출고 분석 '+wkFmt(mon)+'</title><style>'+
+  w.document.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>주간 '+IO+' 분석 '+wkFmt(mon)+'</title><style>'+
     '@page{size:A4 landscape;margin:10mm;}'+
     'body{font-family:"Malgun Gothic","Apple SD Gothic Neo",sans-serif;font-size:9.5pt;color:#222;margin:0;}'+
     '.t{text-align:center;font-size:15pt;font-weight:bold;}.st{text-align:center;font-size:8.5pt;color:#666;margin:2px 0 10px;}'+
@@ -1197,10 +1224,10 @@ function wkPrint(tableOnly){
     '.c{text-align:center;}.n{font-weight:600;}.s{color:#666;font-size:7.5pt;}.b{font-weight:700;}'+
     '@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact;}}'+
     '</style></head><body>'+
-    '<div class="t">📈 주간 출고 분석 — '+wkFmt(mon)+'(월) ~ '+wkFmt(wkAdd(mon,6)).slice(5)+'(일)</div>'+
-    '<div class="st">㈜더브레드뱅크 | 출력일: '+today+' | 기준: 출고지시서 수량'+(filt.length?' | '+lcH(filt.join(', ')):'')+'</div>'+
-    '<div class="sum"><div><small>총 출고</small><b>'+unitSum()+'</b><small>전주: '+unitSum('prev')+'</small></div>'+
-      '<div><small>출고된 품목</small><b>'+act.length+'개</b></div><div><small>거래처</small><b>'+Object.keys(clients).length+'곳</b></div>'+
+    '<div class="t">'+wkW('📈','📦')+' 주간 '+IO+' 분석 — '+wkFmt(mon)+'(월) ~ '+wkFmt(wkAdd(mon,6)).slice(5)+'(일)</div>'+
+    '<div class="st">㈜더브레드뱅크 | 출력일: '+today+' | 기준: '+wkW('출고지시서 수량','입고(생산라인) 스캔 수량, 입고취소 차감')+(filt.length?' | '+lcH(filt.join(', ')):'')+'</div>'+
+    '<div class="sum"><div><small>총 '+IO+'</small><b>'+unitSum()+'</b><small>전주: '+unitSum('prev')+'</small></div>'+
+      '<div><small>'+IO+'된 품목</small><b>'+act.length+'개</b></div><div><small>'+wkW('거래처','입고한 날')+'</small><b>'+Object.keys(clients).length+wkW('곳','일')+'</b></div>'+
       '<div><small>전주 대비 (수량 합)</small><b>'+(diff==null?'-':(diff>=0?'▲ ':'▼ ')+Math.abs(diff)+'%')+'</b><small>'+wkNum(ptot)+' → '+wkNum(tot)+'</small></div></div>'+
     charts+table+'</body></html>');
   w.document.close();
@@ -1209,13 +1236,13 @@ function wkPrint(tableOnly){
 
 function wkExcel(){
   var rows=wkFiltered(); if(!rows.length) return toast('내보낼 데이터가 없습니다','err');
-  var head=['제품명','분류','단위'].concat(WK_DAYS.map(function(d,i){return d+'('+wkFmt(wkAdd(WK.start,i)).slice(5)+')';})).concat(['합계','전주','증감','거래처수']);
+  var head=['제품명','분류','단위'].concat(WK_DAYS.map(function(d,i){return d+'('+wkFmt(wkAdd(WK.start,i)).slice(5)+')';})).concat(['합계','전주','증감',wkW('거래처수','입고일수')]);
   var aoa=[head].concat(rows.map(function(r){
     return [r.name,r.cat,r.unit].concat(r.days).concat([r.total,r.prev,r.total-r.prev,Object.keys(r.clients).length]);
   }));
   var wb=XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), '주간출고');
-  XLSX.writeFile(wb, '주간출고_'+wkFmt(WK.start)+'.xlsx');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), '주간'+wkW('출고','입고'));
+  XLSX.writeFile(wb, '주간'+wkW('출고','입고')+'_'+wkFmt(WK.start)+'.xlsx');
 }
 
 // ── 🩺 데이터 점검 (2026-10-26 추가) ─────────────────────────────
