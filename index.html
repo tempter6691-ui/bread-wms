@@ -5005,34 +5005,68 @@ async function showProdHistory(pid, pname) {
       });
       html += '</tbody></table>';
     }
-    html += '<div style="font-weight:bold;margin-bottom:.5rem;">📥 입고 내역</div>';
-    if(inDates.length){
-      html += '<div style="margin-bottom:.5rem;padding:.5rem;background:#f0f4ff;border-radius:4px;font-weight:bold;">누적 총 입고: '+inTotal+'개</div>';
-      html += '<table><thead><tr><th>날짜</th><th style="text-align:center;">입고 수량</th></tr></thead><tbody>';
-      inDates.forEach(function(d){
-        html += '<tr><td>'+d+'</td><td style="text-align:center;font-weight:bold;">'+inDayMap[d]+'개</td></tr>';
-      });
-      html += '</tbody></table>';
-    } else {
-      html += '<p style="color:#aaa;padding:.5rem 0;">입고 내역이 없어요.</p>';
-    }
-
-    html += '<div style="font-weight:bold;margin:1.25rem 0 .5rem;">📤 출고 내역</div>';
-    if(outRows.length){
-      html += '<div style="margin-bottom:.5rem;padding:.5rem;background:#fff0f0;border-radius:4px;font-weight:bold;">누적 총 출고: '+outTotal+'개</div>';
-      html += '<table><thead><tr><th>날짜</th><th>거래처</th><th style="text-align:center;">출고 수량</th></tr></thead><tbody>';
-      outRows.forEach(function(r){
-        html += '<tr><td>'+r.date+'</td><td>'+r.client+'</td><td style="text-align:center;font-weight:bold;">'+r.qty+'개</td></tr>';
-      });
-      html += '</tbody></table>';
-    } else {
-      html += '<p style="color:#aaa;padding:.5rem 0;">출고 내역이 없어요.</p>';
-    }
+    // 2026-12-11 수정: 입고·출고 내역을 [일별 | 월별]로 전환해서 볼 수 있게 (목록은 phRenderLists가 그림)
+    html += '<div id="ph-lists">'+phRenderLists()+'</div>';
 
     document.getElementById('modal-body').innerHTML = html;
   } catch(e) {
     document.getElementById('modal-body').innerHTML = '<p style="color:red;">오류: '+linkifyErr(e.message)+'</p>';
   }
+}
+
+// 2026-12-11 추가: 제품 입출고 내역 — 월별 합산 보기
+var _prodHistView = 'day'; // 'day' | 'month'
+function phSetView(v){ _prodHistView=v; var el=document.getElementById('ph-lists'); if(el) el.innerHTML=phRenderLists(); }
+function phMonthly(d){
+  var inM={}, outM={};
+  d.inDates.forEach(function(dt){ var m=dt.slice(0,7); if(!inM[m]) inM[m]={qty:0,days:0}; inM[m].qty+=d.inDayMap[dt]; inM[m].days++; });
+  d.outRows.forEach(function(r){ var m=String(r.date).slice(0,7); if(!outM[m]) outM[m]={qty:0,clients:{}}; outM[m].qty+=r.qty; outM[m].clients[r.client]=(outM[m].clients[r.client]||0)+r.qty; });
+  var months=Object.keys(inM).concat(Object.keys(outM)).filter(function(m,i,arr){return arr.indexOf(m)===i;}).sort(function(x,y){return y.localeCompare(x);});
+  return months.map(function(m){
+    var o=outM[m], top='';
+    if(o){ var cs=Object.keys(o.clients).sort(function(x,y){return o.clients[y]-o.clients[x];}); top=cs[0]+' ('+o.clients[cs[0]]+'개)'; }
+    return {month:m, inQty:inM[m]?inM[m].qty:0, inDays:inM[m]?inM[m].days:0, outQty:o?o.qty:0, clientCnt:o?Object.keys(o.clients).length:0, top:top};
+  });
+}
+function phRenderLists(){
+  var d=window._prodHistData; if(!d) return '';
+  var tab=function(v,label){ var on=_prodHistView===v; return '<button class="btn btn-sm '+(on?'btn-primary':'btn-gray')+'" onclick="phSetView(\''+v+'\')">'+label+'</button>'; };
+  var html='<div style="display:flex;gap:.4rem;margin-bottom:.75rem;">'+tab('day','📅 일별')+tab('month','🗓️ 월별 합산')+'</div>';
+  if(_prodHistView==='month'){
+    var rows=phMonthly(d);
+    if(!rows.length) return html+'<p style="color:#aaa;padding:.5rem 0;">입출고 내역이 없어요.</p>';
+    html += '<div style="display:flex;gap:.5rem;margin-bottom:.5rem;"><div style="flex:1;padding:.5rem;background:#f0f4ff;border-radius:4px;font-weight:bold;">누적 총 입고: '+d.inTotal+'개</div><div style="flex:1;padding:.5rem;background:#fff0f0;border-radius:4px;font-weight:bold;">누적 총 출고: '+d.outTotal+'개</div></div>';
+    html += '<table><thead><tr><th>월</th><th style="text-align:center;">입고</th><th style="text-align:center;">출고</th><th style="text-align:center;">거래처 수</th><th>가장 많이 나간 거래처</th></tr></thead><tbody>';
+    rows.forEach(function(r){
+      html += '<tr><td style="font-weight:600;">'+r.month.replace('-','년 ')+'월</td>'+
+        '<td style="text-align:center;color:#2563eb;font-weight:bold;">'+(r.inQty?r.inQty+'개':'-')+'</td>'+
+        '<td style="text-align:center;color:#dc2626;font-weight:bold;">'+(r.outQty?r.outQty+'개':'-')+'</td>'+
+        '<td style="text-align:center;">'+(r.clientCnt||'-')+'</td>'+
+        '<td style="font-size:.8rem;">'+(r.top||'-')+'</td></tr>';
+    });
+    html += '</tbody></table>';
+    html += '<div style="font-size:.72rem;color:var(--sub);margin-top:.4rem;">기준: 날짜별 입고(취소 차감)·출고 로그를 월 단위로 합산 · 재고 조정 내역은 제외</div>';
+    return html;
+  }
+  html += '<div style="font-weight:bold;margin-bottom:.5rem;">📥 입고 내역</div>';
+  if(d.inDates.length){
+    html += '<div style="margin-bottom:.5rem;padding:.5rem;background:#f0f4ff;border-radius:4px;font-weight:bold;">누적 총 입고: '+d.inTotal+'개</div>';
+    html += '<table><thead><tr><th>날짜</th><th style="text-align:center;">입고 수량</th></tr></thead><tbody>';
+    d.inDates.forEach(function(dt){ html += '<tr><td>'+dt+'</td><td style="text-align:center;font-weight:bold;">'+d.inDayMap[dt]+'개</td></tr>'; });
+    html += '</tbody></table>';
+  } else {
+    html += '<p style="color:#aaa;padding:.5rem 0;">입고 내역이 없어요.</p>';
+  }
+  html += '<div style="font-weight:bold;margin:1.25rem 0 .5rem;">📤 출고 내역</div>';
+  if(d.outRows.length){
+    html += '<div style="margin-bottom:.5rem;padding:.5rem;background:#fff0f0;border-radius:4px;font-weight:bold;">누적 총 출고: '+d.outTotal+'개</div>';
+    html += '<table><thead><tr><th>날짜</th><th>거래처</th><th style="text-align:center;">출고 수량</th></tr></thead><tbody>';
+    d.outRows.forEach(function(r){ html += '<tr><td>'+r.date+'</td><td>'+r.client+'</td><td style="text-align:center;font-weight:bold;">'+r.qty+'개</td></tr>'; });
+    html += '</tbody></table>';
+  } else {
+    html += '<p style="color:#aaa;padding:.5rem 0;">출고 내역이 없어요.</p>';
+  }
+  return html;
 }
 
 function exportProdHistory() {
@@ -5054,6 +5088,13 @@ function exportProdHistory() {
   var wsOut = XLSX.utils.json_to_sheet(outRows, { header: ['날짜','거래처','출고 수량'] });
   wsOut['!cols'] = [{wch:14},{wch:18},{wch:12}];
   XLSX.utils.book_append_sheet(wb, wsOut, '출고내역');
+
+  // 2026-12-11 추가: 월별 합산 시트
+  var mRows = phMonthly(d).map(function(r){ return { '월': r.month, '입고 수량': r.inQty, '출고 수량': r.outQty, '거래처 수': r.clientCnt, '가장 많이 나간 거래처': r.top }; });
+  mRows.push({ '월': '합계', '입고 수량': d.inTotal, '출고 수량': d.outTotal, '거래처 수': '', '가장 많이 나간 거래처': '' });
+  var wsM = XLSX.utils.json_to_sheet(mRows, { header: ['월','입고 수량','출고 수량','거래처 수','가장 많이 나간 거래처'] });
+  wsM['!cols'] = [{wch:10},{wch:10},{wch:10},{wch:10},{wch:26}];
+  XLSX.utils.book_append_sheet(wb, wsM, '월별합산');
 
   var today = new Date();
   var dateTag = today.getFullYear()+'-'+(today.getMonth()+1).toString().padStart(2,'0')+'-'+today.getDate().toString().padStart(2,'0');
