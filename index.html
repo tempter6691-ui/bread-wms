@@ -944,7 +944,7 @@ function render() {
     case 'templates': c.innerHTML = pgTemplates(); break;
     case 'clients':   c.innerHTML = pgClients(); setTimeout(drawClients,40); break;
     case 'products':  c.innerHTML = pgProducts(); setTimeout(drawProducts,40); break;
-    case 'logs':      c.innerHTML = pgLogs(); setTimeout(function(){loadLogs();fillLogProdList();},40); break;
+    case 'logs':      c.innerHTML = pgLogs(); setTimeout(function(){loadLogs();fillLogProdList();attachLogProdSuggest();},40); break;
     case 'labelChange': c.innerHTML = pgLabelChange(); setTimeout(function(){fillLcProdList();loadLabelChanges();},40); break; // 2026-10-13 추가: 라벨교체 기록
     case 'ecount':    c.innerHTML = pgEcount(); break;
     case 'weekly':    if(WK.mode!=='out'){WK.mode='out';WK.rows=[];WK.orderDays=0;} c.innerHTML = pgWeekly(); setTimeout(afterWeekly,40); break; // 2026-10-22 추가: 주간 출고 분석
@@ -5277,7 +5277,7 @@ function pgLogs() {
   var today=todayStr();
   return '<div class="card"><div class="card-title">🔍 제품별 입고 내역 검색</div>'+
     '<div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;">'+
-      '<input id="log-prod-q" list="log-prod-list" type="text" placeholder="제품명 검색..." style="flex:1;min-width:200px;padding:.45rem;" oninput="onLogProdInput()">'+
+      '<input id="log-prod-q" type="text" autocomplete="off" placeholder="제품명 검색..." style="flex:1;min-width:200px;padding:.45rem;" oninput="onLogProdInput()">'+
       '<datalist id="log-prod-list"></datalist>'+
       '<label style="font-size:.82rem;color:var(--sub);white-space:nowrap;">날짜(선택): <input id="log-prod-date" type="date" style="padding:.4rem;margin-left:.3rem;" oninput="onLogProdInput()"></label>'+
       '<button class="btn btn-gray btn-sm" onclick="clearLogProdSearch()">초기화</button>'+
@@ -5294,7 +5294,7 @@ function pgLogs() {
     '</div>'+
     '<div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;margin-bottom:.5rem;padding:.6rem .75rem;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;">'+
       '<span style="font-size:.85rem;font-weight:600;color:#15803d;">➕ 입고 추가</span>'+
-      '<input id="inb-add-prod" list="log-prod-list" type="text" placeholder="제품명" style="flex:1;min-width:180px;padding:.4rem;" onkeydown="if(event.key===\'Enter\'){var q=document.getElementById(\'inb-add-qty\');if(q)q.focus();}">'+
+      '<input id="inb-add-prod" type="text" autocomplete="off" placeholder="제품명 (글자 입력하면 목록이 떠요)" style="flex:1;min-width:180px;padding:.4rem;">'+
       '<input id="inb-add-qty" type="number" min="1" placeholder="수량" style="width:90px;padding:.4rem;" onkeydown="if(event.key===\'Enter\')addInboundOnDate()">'+
       '<button class="btn btn-success btn-sm" onclick="addInboundOnDate()">입고</button>'+
       '<span style="font-size:.72rem;color:var(--sub);">위 날짜 칸 날짜로 들어가요</span>'+
@@ -5333,6 +5333,58 @@ async function addInboundOnDate(){
   toast(p.name+' +'+q+' 입고 ('+date+')','ok');
   pEl.value=''; qEl.value=''; pEl.focus();
   loadLogs();
+}
+
+// 2026-12-15 추가: 입고 추가/제품 검색 칸 자동완성 (브라우저 기본 datalist 대신)
+// datalist는 한글 입력 중(조합 중)에는 목록이 안 뜨거나, 제품 목록이 늦게 로드되면 비어 있는 문제가 있어서
+// 입력할 때마다 S.prods에서 바로 찾아 직접 목록을 띄움. ↑↓ 이동, Enter 선택, Esc 닫기.
+function prodSuggest(inputId, onPick){
+  var inp=document.getElementById(inputId); if(!inp||inp._ps) return; inp._ps=true;
+  window._psBoxes=window._psBoxes||{}; if(window._psBoxes[inputId]) window._psBoxes[inputId].remove(); // 화면 다시 그릴 때 이전 목록 정리
+  var hx=function(x){ return String(x==null?'':x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); };
+  var box=document.createElement('div'); window._psBoxes[inputId]=box;
+  box.style.cssText='position:absolute;z-index:9999;background:#fff;border:1px solid #cbd5e1;border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.15);max-height:300px;overflow-y:auto;display:none;font-size:.88rem;';
+  document.body.appendChild(box);
+  var items=[], hi=-1;
+  function norm(x){ return (x||'').replace(/\s/g,'').toLowerCase(); }
+  function place(){ var r=inp.getBoundingClientRect(); box.style.left=(r.left+window.scrollX)+'px'; box.style.top=(r.bottom+window.scrollY+2)+'px'; box.style.width=r.width+'px'; }
+  function hide(){ box.style.display='none'; hi=-1; }
+  function draw(){
+    box.innerHTML=items.map(function(p,i){
+      return '<div data-i="'+i+'" style="padding:.4rem .6rem;cursor:pointer;'+(i===hi?'background:#e0f2fe;':'')+'">'+hx(p.name)+
+        ' <span style="color:#94a3b8;font-size:.75rem;">'+hx(p.cat||'')+' · 재고 '+(S.inv[p.id]||0)+'</span></div>';
+    }).join('') || '<div style="padding:.4rem .6rem;color:#94a3b8;">일치하는 제품 없음</div>';
+    place(); box.style.display='block';
+  }
+  function refresh(){
+    var q=norm(inp.value), list=(S.prods||[]).slice();
+    if(q) list=list.filter(function(p){ return norm(p.name).indexOf(q)>=0; })
+                   .sort(function(a,b){ return norm(a.name).indexOf(q)-norm(b.name).indexOf(q) || a.name.localeCompare(b.name); });
+    else list.sort(function(a,b){ return a.name.localeCompare(b.name); });
+    items=list.slice(0,40); hi=items.length?0:-1; draw();
+  }
+  function pick(i){ var p=items[i]; if(!p) return; inp.value=p.name; hide(); if(onPick) onPick(p); }
+  inp.addEventListener('input', refresh);          // 한글 조합 중에도 input 이벤트는 들어옴
+  inp.addEventListener('focus', refresh);
+  inp.addEventListener('blur', function(){ setTimeout(hide,150); });
+  inp.addEventListener('keydown', function(e){
+    var open=box.style.display==='block';
+    if(e.isComposing && e.key!=='Enter') return;
+    if(e.key==='ArrowDown'&&open){ hi=Math.min(hi+1,items.length-1); draw(); e.preventDefault(); }
+    else if(e.key==='ArrowUp'&&open){ hi=Math.max(hi-1,0); draw(); e.preventDefault(); }
+    else if(e.key==='Escape'){ hide(); }
+    else if(e.key==='Enter'){
+      e.preventDefault();
+      if(open&&hi>=0) pick(hi);
+      else if(onPick){ var ex=(S.prods||[]).find(function(p){return norm(p.name)===norm(inp.value);}); if(ex) onPick(ex); }
+    }
+  });
+  box.addEventListener('mousedown', function(e){ var d=e.target.closest('[data-i]'); if(d){ e.preventDefault(); pick(+d.getAttribute('data-i')); } });
+  window.addEventListener('scroll', function(){ if(box.style.display==='block') place(); }, true);
+}
+function attachLogProdSuggest(){
+  prodSuggest('inb-add-prod', function(){ var q=document.getElementById('inb-add-qty'); if(q) q.focus(); });
+  prodSuggest('log-prod-q', function(){ onLogProdInput(); });
 }
 
 function fillLogProdList(){
