@@ -555,6 +555,45 @@ function toggleItems(el) {
   }
 }
 
+// 2026-12-15 추가: 거래처 발주 카드에서 품목 수량 직접 수정
+// - 취소된 주문은 수정 불가. 0을 넣으면 그 품목을 주문에서 뺌.
+// - 이미 출고지시서에 등록된 주문(exported)이면 수정 후 '재등록'을 바로 이어서 할지 물어봄
+//   (재등록은 이 주문이 예전에 넣었던 수량을 빼고 새 수량을 넣는 방식이라 중복 합산되지 않음)
+// - 누가 언제 몇 → 몇으로 바꿨는지 qtyEdits에 기록
+function reqQtyInput(o, idx){
+  var it=(o.items||[])[idx]; if(!it) return '';
+  if(o.status==='cancelled') return String(it.qty);
+  return '<input type="number" min="0" value="'+it.qty+'" title="수량 수정 (0 = 품목 빼기)" '+
+    'style="width:46px;text-align:center;font-weight:700;color:#1e3a5f;border:1px solid #cbd5e1;border-radius:4px;padding:1px 2px;font-size:.8rem;" '+
+    'onkeydown="if(event.key===\'Enter\')this.blur()" onchange="editReqQty(\''+o.id+'\','+idx+',this)">';
+}
+async function editReqQty(id, idx, el){
+  var o=allOrders.find(function(x){return x.id===id;}); if(!o) return;
+  var items=(o.items||[]).map(function(x){return Object.assign({},x);}), it=items[idx]; if(!it) return;
+  var nv=parseInt(el.value,10);
+  if(!(nv>=0)){ alert('0 이상 숫자로 넣어주세요.'); el.value=it.qty; return; }
+  if(nv===it.qty) return;
+  var from=it.qty;
+  if(nv===0){
+    if(!confirm('['+o.client+'] '+it.pname+' 을(를) 주문에서 뺄까요?')){ el.value=from; return; }
+    items.splice(idx,1);
+    if(!items.length){ alert('품목이 하나도 안 남아요. 주문 자체를 없애려면 [취소]를 눌러주세요.'); el.value=from; return; }
+  } else it.qty=nv;
+  try{
+    await db.collection('orders_request').doc(id).update({
+      items: items,
+      qtyEdits: firebase.firestore.FieldValue.arrayUnion({pid:it.pid, pname:it.pname||'', from:from, to:nv, at:Date.now()})
+    });
+    o.items=items;
+    el.style.background='#dcfce7'; el.title=it.pname+' '+from+' → '+nv+' 저장됨';
+  }catch(e){ alert('수량 저장 실패: '+e.message); el.value=from; return; }
+  if(o.status==='exported'){
+    if(confirm('이 주문은 이미 출고지시서에 등록돼 있어요.\n출고지시서에도 바로 반영(재등록)할까요?\n\n'+it.pname+' '+from+' → '+nv+'\n\n[취소]를 누르면 발주만 바뀌고, 나중에 "출고지시서 재등록"을 눌러야 반영돼요.')){
+      await exportToOrder(id);
+    }
+  }
+}
+
 function renderCard(o) {
   var t = o.ts&&o.ts.toDate?o.ts.toDate():new Date();
   var timeStr = t.getHours().toString().padStart(2,'0')+':'+t.getMinutes().toString().padStart(2,'0');
@@ -576,18 +615,18 @@ function renderCard(o) {
   var itemsHtml = '<table style="width:100%;border-collapse:collapse;font-size:.78rem;margin-top:.3rem;">'+
     '<thead><tr>'+
       '<th style="text-align:left;padding:2px 4px;border-bottom:1px solid #eee;color:#888;font-weight:500;">품목</th>'+
-      '<th style="text-align:center;padding:2px 4px;border-bottom:1px solid #eee;color:#888;font-weight:500;width:30px;">수량</th>'+
+      '<th style="text-align:center;padding:2px 4px;border-bottom:1px solid #eee;color:#888;font-weight:500;width:56px;">수량</th>'+
       '<th style="text-align:left;padding:2px 4px 2px 12px;border-bottom:1px solid #eee;color:#888;font-weight:500;">품목</th>'+
-      '<th style="text-align:center;padding:2px 4px;border-bottom:1px solid #eee;color:#888;font-weight:500;width:30px;">수량</th>'+
+      '<th style="text-align:center;padding:2px 4px;border-bottom:1px solid #eee;color:#888;font-weight:500;width:56px;">수량</th>'+
     '</tr></thead><tbody>';
 
   for(var i=0;i<left.length;i++){
     var r=right[i];
     itemsHtml+='<tr>'+
       '<td style="padding:2px 4px;border-bottom:1px solid #f8f8f8;">'+escapeHtml(left[i].pname)+'</td>'+
-      '<td style="padding:2px 4px;text-align:center;font-weight:700;color:#1e3a5f;border-bottom:1px solid #f8f8f8;">'+left[i].qty+'</td>'+
+      '<td style="padding:2px 4px;text-align:center;font-weight:700;color:#1e3a5f;border-bottom:1px solid #f8f8f8;">'+reqQtyInput(o,i)+'</td>'+
       '<td style="padding:2px 4px 2px 12px;border-bottom:1px solid #f8f8f8;">'+(r?escapeHtml(r.pname):'')+'</td>'+
-      '<td style="padding:2px 4px;text-align:center;font-weight:700;color:#1e3a5f;border-bottom:1px solid #f8f8f8;">'+(r?r.qty:'')+'</td>'+
+      '<td style="padding:2px 4px;text-align:center;font-weight:700;color:#1e3a5f;border-bottom:1px solid #f8f8f8;">'+(r?reqQtyInput(o,half+i):'')+'</td>'+
     '</tr>';
   }
   itemsHtml+='</tbody></table>';
@@ -768,6 +807,28 @@ async function exportToOrder(id) {
   }
 }
 
+// 2026-12-15 추가: 버튼 여러 개 고르는 확인창 (confirm은 확인/취소 2개뿐이라). 반환: 누른 버튼 번호, 닫으면 -1
+function choiceModal(title, msg, buttons){
+  return new Promise(function(resolve){
+    var bg=document.createElement('div');
+    bg.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:99999;display:flex;align-items:center;justify-content:center;padding:1rem;';
+    var box=document.createElement('div');
+    box.style.cssText='background:#fff;border-radius:10px;max-width:520px;width:100%;padding:1.1rem 1.2rem;box-shadow:0 10px 30px rgba(0,0,0,.25);font-size:.9rem;';
+    var h=document.createElement('div'); h.textContent=title; h.style.cssText='font-weight:700;font-size:1.05rem;margin-bottom:.6rem;';
+    var p=document.createElement('div'); p.textContent=msg; p.style.cssText='white-space:pre-wrap;line-height:1.55;color:#333;margin-bottom:1rem;max-height:55vh;overflow:auto;';
+    var row=document.createElement('div'); row.style.cssText='display:flex;gap:.5rem;flex-wrap:wrap;justify-content:flex-end;';
+    var done=function(v){ document.body.removeChild(bg); resolve(v); };
+    buttons.forEach(function(t,i){
+      var b=document.createElement('button'); b.textContent=t;
+      b.style.cssText='padding:.5rem .9rem;border-radius:6px;border:1px solid #cbd5e1;cursor:pointer;font-weight:600;'+
+        (i===0?'background:#7c3aed;color:#fff;border-color:#7c3aed;':i===buttons.length-1?'background:#f1f5f9;color:#475569;':'background:#fff;color:#7c3aed;border-color:#7c3aed;');
+      b.onclick=function(){ done(i); }; row.appendChild(b);
+    });
+    bg.onclick=function(e){ if(e.target===bg) done(-1); };
+    box.appendChild(h); box.appendChild(p); box.appendChild(row); bg.appendChild(box); document.body.appendChild(bg);
+  });
+}
+
 async function exportToOrderCore(id) {
   var o = allOrders.find(function(x){return x.id===id;});
   if(!o) throw new Error('주문 정보를 찾지 못했어요 (화면을 새로고침해주세요)');
@@ -814,8 +875,30 @@ async function exportToOrderCore(id) {
 
     // 2026-10-07 수정: 중복 등록 확인창 — 다른 주문/수동 입력분이 이미 있거나 이 주문의 재등록이면 확인받음.
     // DB 읽기 직후, 어떤 쓰기보다 먼저. 취소하면 여기서 return → 아래 finally에서 exportInProgress[id] 해제됨
-    var dupMsg = buildExportDupConfirmMsg(id, resolvedClient, dateStr, existingItems, orderContributions, prevContribution, newItems);
-    if (dupMsg && !confirm(dupMsg)) return 'cancelled';
+    // 2026-12-15 추가: 같은 거래처·같은 배송일에 이미 들어간 품목과 '겹치는' 품목이 있으면 합산/제외를 고르게 함
+    // (푸드포레 11:08·11:11 두 주문에 갈릭파이·무화과휘낭시에가 4개씩 똑같이 들어가 8개로 합산된 사례)
+    // 재등록이면 이 주문이 예전에 넣은 몫은 빼고 비교함
+    var skippedDup = [];
+    var otherQty = {};
+    existingItems.forEach(function(it){ otherQty[it.pid] = (otherQty[it.pid]||0) + (it.qty||0); });
+    (prevContribution||[]).forEach(function(p){ otherQty[p.pid] = (otherQty[p.pid]||0) - (p.qty||0); });
+    var overlap = newItems.filter(function(it){ return (otherQty[it.pid]||0) > 0; });
+    if (overlap.length) {
+      var lines = overlap.map(function(it){ return (it.pname||it.pid)+'  이번 '+it.qty+' / 이미 '+otherQty[it.pid]+'  → 합산 '+(it.qty+otherQty[it.pid]); });
+      var pick = await choiceModal('⚠️ 겹치는 품목이 있어요',
+        resolvedClient+' · '+dateStr+'\n이미 출고지시서에 들어간 품목과 이번 주문이 겹칩니다.\n같은 날 다시 보낸 주문이면 중복일 수 있어요.\n\n'+lines.join('\n')+
+        '\n\n안 겹치는 품목 '+(newItems.length-overlap.length)+'개는 어느 쪽을 골라도 그대로 추가됩니다.',
+        ['합산해서 등록 (더하기)', '겹치는 품목은 빼고 등록', '등록 안 함']);
+      if (pick === 2 || pick === -1) return 'cancelled';
+      if (pick === 1) {
+        skippedDup = overlap.map(function(it){ return {pid: it.pid, pname: it.pname, qty: it.qty}; });
+        newItems = newItems.filter(function(it){ return (otherQty[it.pid]||0) <= 0; });
+        if (!newItems.length) { alert('겹치는 품목을 빼고 나니 추가할 품목이 없어요.\n출고지시서는 그대로 두고, 이 주문은 "등록됨"으로 표시만 할게요.'); }
+      }
+    } else {
+      var dupMsg = buildExportDupConfirmMsg(id, resolvedClient, dateStr, existingItems, orderContributions, prevContribution, newItems);
+      if (dupMsg && !confirm(dupMsg)) return 'cancelled';
+    }
 
     // 2026-11-02 수정: 위에서 읽은 뒤 확인창을 누르는 사이(몇 초~몇 분)에 창고에서 스캔하거나 다른 주문이 들어오면
     // 예전엔 옛날 내용으로 거래처 카드 전체를 덮어써서 스캔 기록·추가 품목이 사라질 수 있었음 → 트랜잭션으로 서버 최신값 위에 다시 계산해서 저장
@@ -903,7 +986,8 @@ async function exportToOrderCore(id) {
 
     // 발주 상태를 exported로 업데이트
     // 2026-10-05 수정: 실제로 반영한 날짜/거래처명도 기록 → 배송일 입력란을 나중에 바꿔도 취소 시 정확한 문서에서 차감
-    await db.collection('orders_request').doc(id).update({status:'exported', exportedDate: dateStr, exportedClient: resolvedClient});
+    await db.collection('orders_request').doc(id).update(Object.assign({status:'exported', exportedDate: dateStr, exportedClient: resolvedClient},
+      skippedDup.length ? {dupSkipped: skippedDup} : {}));
     var ord = allOrders.find(function(x){return x.id===id;});
     if(ord) { ord.status='exported'; ord.exportedDate=dateStr; ord.exportedClient=resolvedClient; }
 
