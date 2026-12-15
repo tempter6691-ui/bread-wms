@@ -2983,11 +2983,12 @@ function drawOrdCard(name, data) {
       var half = useTwo ? Math.ceil(items.length/2) : items.length;
       var col1 = items.slice(0, half);
       var col2 = useTwo ? items.slice(half) : [];
+      var addInfo = ordAddInfo(data); // 2026-12-15 추가: 발주관리에서 추가 발주가 합쳐진 경우 품목별 증감 표시
       function makeRows(colItems, offset) {
         return colItems.map(function(item,i){
           var p=S.prods.find(function(x){return x.id===item.pid;});
           var origQty=item.origQty;
-          var changed=locked&&origQty!==undefined&&origQty!==item.qty;
+          var changed=locked&&origQty!==undefined&&origQty!==item.qty&&!(addInfo&&addInfo.byPid[item.pid]);
           var qtyShow=changed?'<span style="color:#aaa;text-decoration:line-through;">'+origQty+'</span> &rarr; <span style="color:#e67e22;font-weight:bold;">'+item.qty+'</span>':'<input type="number" min="1" value="'+item.qty+'" style="width:3.4em;text-align:center;border:1px solid #ccc;border-radius:4px;padding:.15rem .2rem;" onchange="setQty(\''+en+'\',\''+item.pid+'\',this.value)">'; // 2026-09-30 수정: 수량을 숫자로 직접 입력 가능하게
           return '<tr draggable="'+ (!locked?'true':'false') +'" data-pid="'+item.pid+'" data-client="'+en+'" ondragstart="ordDragStart(event)" style="cursor:'+ (!locked?'grab':'default') +';">'+
             '<td style="color:#888;font-weight:600;">'+(offset+i+1)+'.</td>'+
@@ -2995,7 +2996,7 @@ function drawOrdCard(name, data) {
             (!locked&&danSiblings(item.pid,item.pname).length
               ?'<td class="dan-name" style="cursor:pointer;text-decoration:underline dotted #999;" title="눌러서 다른 단으로 바꾸기" onclick="toggleDanSw(event,\''+en+'\',\''+item.pid+'\',this)">'+(p?p.name:item.pid)+'</td>'
               :'<td>'+(p?p.name:item.pid)+'</td>')+
-            '<td><button class="btn btn-gray btn-sm" onclick="chgQty(\''+en+'\',\''+item.pid+'\',-1)">-</button> '+qtyShow+' <button class="btn btn-gray btn-sm" onclick="chgQty(\''+en+'\',\''+item.pid+'\',1)">+</button></td>'+
+            '<td><button class="btn btn-gray btn-sm" onclick="chgQty(\''+en+'\',\''+item.pid+'\',-1)">-</button> '+qtyShow+' <button class="btn btn-gray btn-sm" onclick="chgQty(\''+en+'\',\''+item.pid+'\',1)">+</button>'+ordAddBadge(addInfo,item)+'</td>'+
             (!locked?'<td><button class="btn btn-danger btn-sm" onclick="rmItem(\''+en+'\',\''+item.pid+'\')">X</button></td>':'<td></td>')+
             (!locked?'<td style="color:#bbb;font-size:1rem;cursor:grab;user-select:none;text-align:center;">⠿</td>':'')+
             '</tr>';
@@ -4018,6 +4019,37 @@ async function saveMemo(name, val) {
     });
     S.orders[d][name].memo = val;
   } catch(e){ toast('메모 저장 오류','err'); }
+}
+
+// 2026-12-15 추가: 추가 발주 증감 표시
+// 발주관리(order-admin)에서 같은 거래처·같은 날짜로 주문이 2건 이상 합쳐지면 orderContributions[주문id]에 주문별 수량이 남음.
+// 예전 표시는 '입력완료(잠금)' 할 때 찍어둔 origQty와 비교하는 방식이라, 잠그기 전에 추가 발주가 들어오면(대부분) 아무것도 안 보였음.
+// → 주문별 기록으로 계산: 첫 주문 수량 → 지금 수량, 첫 주문에 없던 품목은 '추가'. (orderContribAt 없는 예전 데이터는 '3+2' 합산식으로만 표시)
+function ordAddInfo(data){
+  var oc = data && data.orderContributions; if(!oc) return null;
+  var ids = Object.keys(oc).filter(function(k){ return (oc[k]||[]).length; });
+  if (ids.length < 2) return null;
+  var at = data.orderContribAt || {};
+  var timed = ids.every(function(k){ return at[k]; });
+  if (timed) ids.sort(function(a,b){ return at[a]-at[b]; });
+  var byPid = {};
+  ids.forEach(function(k, oi){ (oc[k]||[]).forEach(function(c){ var b = byPid[c.pid] = byPid[c.pid] || {parts: ids.map(function(){return 0;})}; b.parts[oi] += (c.qty||0); }); });
+  return {timed: timed, n: ids.length, byPid: byPid};
+}
+function ordAddBadge(info, item){
+  if (!info) return '';
+  var b = info.byPid[item.pid]; if (!b) return '';
+  var sum = b.parts.reduce(function(a,x){return a+x;},0), first = b.parts[0];
+  var st = 'margin-left:.4rem;font-size:.72rem;font-weight:700;padding:.1rem .4rem;border-radius:4px;white-space:nowrap;';
+  var manual = sum !== (item.qty||0) ? ' <span style="color:#94a3b8;font-weight:400;">(수동수정 '+item.qty+')</span>' : '';
+  if (info.timed) {
+    if (first === 0) return '<span title="추가 발주로 새로 들어온 품목" style="'+st+'background:#dbeafe;color:#1d4ed8;">🆕 추가 +'+sum+'</span>'+manual;
+    if (sum !== first) return '<span title="첫 주문 '+first+' → 추가 발주 합산 '+sum+'" style="'+st+'background:#ffedd5;color:#c2410c;"><s style="opacity:.6;">'+first+'</s> → '+sum+'</span>'+manual;
+    return '';
+  }
+  var nz = b.parts.filter(function(x){return x;});
+  if (nz.length < 2) return '';
+  return '<span title="주문 '+info.n+'건 합산" style="'+st+'background:#ffedd5;color:#c2410c;">'+nz.join('+')+'='+sum+'</span>'+manual;
 }
 
 async function toggleLock(name) {
@@ -6402,6 +6434,56 @@ function priceInputBtn(r, refreshName) {
   return '<button class="btn btn-gray btn-sm" style="padding:.1rem .45rem;font-size:.72rem;color:#d97706;" onclick="promptSetPrice(\''+a(r.pid)+'\',\''+a(r.clientId)+'\',\''+a(r.clientName)+'\',\''+a(r.prodName)+'\','+refreshName+')">💰 입력</button>';
 }
 
+// 2026-12-15 추가: 전송 미리보기에서 단가를 직접 수정 (이미 단가가 있는 행도 클릭해서 바꿀 수 있게)
+// 저장 위치는 '💰 입력'과 같은 priceHistory(거래처+제품). 표시 단가는 마카롱 1단 절반 등 보정이 들어간 값이라,
+// 입력창에는 '저장된 원래 단가'를 미리 채워 보여줌.
+async function savePriceHistory(clientId, pid, price){
+  var snap = await db.collection('priceHistory').where('clientDocId','==',clientId).where('pid','==',pid).get();
+  var now = firebase.firestore.FieldValue.serverTimestamp();
+  if (snap.empty) await db.collection('priceHistory').add({clientDocId: clientId, pid: pid, price: price, updatedAt: now});
+  else { var batch = db.batch(); snap.forEach(function(d){ batch.update(d.ref, {price: price, updatedAt: now}); }); await batch.commit(); }
+  S.priceHistory[clientId+'__'+pid] = price;
+}
+function askPrice(clientName, prodName, cur){
+  var input = prompt('['+clientName+'] '+prodName+'\n새 단가를 입력해주세요 (WMS 단위 기준, 원).\n지금 저장된 단가: '+(cur?Number(cur).toLocaleString()+'원':'없음')+'\n※ 이 거래처의 이 제품 단가가 앞으로도 이 값으로 바뀝니다. (마카롱 1단 절반 등은 자동 보정)', cur?String(cur):'');
+  if (input === null) return null;
+  var price = Number(String(input).replace(/[,\s원]/g, ''));
+  if (!isFinite(price) || price <= 0) { alert('0보다 큰 숫자로 입력해주세요.'); return null; }
+  return price;
+}
+function ecPriceCellHtml(r, i){
+  if (!r.pid || !r.clientId) return r.PRICE ? r.PRICE.toLocaleString() : '확인필요';
+  if (!r.PRICE) return '<button class="btn btn-gray btn-sm" style="padding:.1rem .45rem;font-size:.72rem;color:#d97706;" onclick="ecEditPrice('+i+')">💰 입력</button>';
+  return '<span onclick="ecEditPrice('+i+')" title="클릭해서 단가 수정" style="cursor:pointer;border-bottom:1px dashed #94a3b8;">'+r.PRICE.toLocaleString()+' <span style="font-size:.7rem;opacity:.55;">✏️</span></span>';
+}
+async function ecEditPrice(i){
+  var rows = window._ecRows || [], r = rows[i]; if (!r) return;
+  var key = r.clientId+'__'+r.pid, cur = S.priceHistory[key] || '';
+  var price = askPrice(r.clientName, r.prodName, cur); if (price === null) return;
+  try { await savePriceHistory(r.clientId, r.pid, price); } catch(e){ alert('단가 저장 실패: '+e.message); return; }
+  var prod = S.prods.find(function(p){ return p.id === r.pid; });
+  var adj = ecAdjustNamePrice(prod, price).price;
+  // 같은 거래처+제품인 행(다른 날짜 포함)은 한 번에 같이 갱신 — 전체 재조회 없이 칸만 다시 그림
+  rows.forEach(function(x, j){
+    if (x.clientId === r.clientId && x.pid === r.pid) {
+      x.PRICE = adj;
+      var td = document.querySelector('.ec-price-cell[data-i="'+j+'"]');
+      if (td) { td.innerHTML = ecPriceCellHtml(x, j); td.style.color = '#333'; td.parentNode.style.background = x.CUST ? '' : '#fff5f5'; td.style.background = '#ecfdf5'; }
+    }
+  });
+  toast('단가 변경: '+r.clientName+' · '+r.prodName+' → '+price.toLocaleString()+'원', 'ok');
+}
+function priceEditLink(r, refreshName, label){
+  if (!r.pid || !r.clientId) return label;
+  var a = function(s){ return esc(String(s||'')).replace(/"/g,'&quot;'); };
+  return '<span title="클릭해서 단가 수정" style="cursor:pointer;border-bottom:1px dashed #94a3b8;" onclick="editPriceAndRefresh(\''+a(r.pid)+'\',\''+a(r.clientId)+'\',\''+a(r.clientName)+'\',\''+a(r.prodName)+'\','+refreshName+')">'+label+' <span style="font-size:.7rem;opacity:.55;">✏️</span></span>';
+}
+async function editPriceAndRefresh(pid, clientId, clientName, prodName, refreshFn){
+  var price = askPrice(clientName, prodName, S.priceHistory[clientId+'__'+pid] || ''); if (price === null) return;
+  try { await savePriceHistory(clientId, pid, price); toast('단가 변경: '+prodName+' '+price.toLocaleString()+'원','ok'); if (typeof refreshFn === 'function') await refreshFn(); }
+  catch(e){ alert('단가 저장 실패: '+e.message); }
+}
+
 // 이카운트 전송용 품목명/단가 보정: "N단" 접미사 제거 + 마카롱 1단은 단가 절반
 // 2026-10-16 추가: 거래처에는 1판(봉)으로 나가지만 비즈모아에는 kg 단위로 들어가야 하는 상품
 // 예) 벨기에와플(5kg/봉) 1판 35,000원 → 비즈모아 수량 5, 단가 7,000 (금액은 그대로 35,000)
@@ -6578,7 +6660,7 @@ async function ecPreview() {
       '<th style="padding:.4rem .6rem;text-align:right;">수량</th>'+
       '<th style="padding:.4rem .6rem;text-align:right;">단가</th>'+
     '</tr></thead><tbody>';
-    rows.forEach(function(r){
+    rows.forEach(function(r,ri){
       var warn=!r.CUST?' style="background:#fff5f5;"':(!r.PRICE?' style="background:#fffbeb;"':'');
       var qtyDisp=r.mult>1?(r.origQty+' × '+r.mult+' = <b>'+r.QTY+'</b>'):r.QTY;
       html+='<tr'+warn+'>'+
@@ -6588,7 +6670,7 @@ async function ecPreview() {
         '<td style="padding:.35rem .6rem;">'+r.prodName+'</td>'+
         '<td style="padding:.35rem .6rem;">'+r.PROD_CD+'</td>'+
         '<td style="padding:.35rem .6rem;text-align:right;">'+qtyDisp+'</td>'+
-        '<td style="padding:.35rem .6rem;text-align:right;color:'+(r.PRICE?'#333':'#d97706')+';">'+(r.PRICE?r.PRICE.toLocaleString():priceInputBtn(r,'ecPreview'))+'</td>'+
+        '<td class="ec-price-cell" data-i="'+ri+'" style="padding:.35rem .6rem;text-align:right;color:'+(r.PRICE?'#333':'#d97706')+';">'+ecPriceCellHtml(r,ri)+'</td>'+
       '</tr>';
     });
     html+='</tbody></table></div>';
@@ -6818,7 +6900,7 @@ async function bmPreview() {
         '<td style="padding:.35rem .6rem;">'+r.PROD_CD+'</td>'+
         '<td style="padding:.35rem .6rem;">'+r.prodName+'</td>'+
         '<td style="padding:.35rem .6rem;text-align:right;">'+qtyDisp+'</td>'+
-        '<td style="padding:.35rem .6rem;text-align:right;color:'+(r.PRICE?'#333':'#d97706')+';">'+(r.PRICE?r.PRICE.toLocaleString():priceInputBtn(r,'bmPreview'))+(r.boxMult>1?' <span style="color:#2563eb;font-size:.7rem;">(개환산)</span>':'')+'</td>'+
+        '<td style="padding:.35rem .6rem;text-align:right;color:'+(r.PRICE?'#333':'#d97706')+';">'+(r.PRICE?priceEditLink(r,'bmPreview',r.PRICE.toLocaleString()):priceInputBtn(r,'bmPreview'))+(r.boxMult>1?' <span style="color:#2563eb;font-size:.7rem;">(개환산)</span>':'')+'</td>'+
       '</tr>';
     });
     html+='</tbody></table></div>';
