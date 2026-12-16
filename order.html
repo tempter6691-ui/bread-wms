@@ -260,6 +260,7 @@ function startOrderStatusListener() {
   // 2026-11-09: 최근 14일 발주만 감시 (읽기 한도 절약). 인덱스 없으면 기존 방식으로 자동 전환
   var _onSnap = function(snap){
       var changed = false;
+      window._recentOrders = snap.docs.map(function(d){ return Object.assign({id:d.id}, d.data()); }); // 2026-12-15: 같은 날 재주문 확인용
       snap.forEach(function(d){
         var o = d.data();
         var prev = _orderState[d.id];
@@ -499,6 +500,25 @@ async function submitOrder(){
   if(_submitting) return; // 이미 처리 중이면 무시 (더블탭 방지)
   var keys=Object.keys(S.cart);
   if(!keys.length){toast('제품을 선택해 주세요!');return;}
+  // 2026-12-15 추가: 오늘 이미 보낸 발주가 있으면 '추가 주문'인지 먼저 확인 (같은 품목이 실수로 두 번 들어가는 것 방지)
+  var today0=new Date(); today0.setHours(0,0,0,0);
+  var todays=(window._recentOrders||[]).filter(function(o){
+    var t=o.ts&&o.ts.toDate?o.ts.toDate():null; return t && t>=today0 && o.status!=='cancelled';
+  });
+  if(todays.length){
+    var prevQty={}; todays.forEach(function(o){ (o.items||[]).forEach(function(i){ prevQty[i.pid]=(prevQty[i.pid]||0)+(i.qty||0); }); });
+    var dup=keys.filter(function(pid){ return prevQty[pid]; });
+    var tStr=todays.map(function(o){ var t=o.ts.toDate(); return String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0'); }).join(', ');
+    var msg='오늘 이미 보낸 발주가 있어요 ('+tStr+').\n\n';
+    if(dup.length){
+      msg+='⚠️ 이미 주문한 품목이 또 들어 있어요:\n'+dup.map(function(pid){
+        var p=S.prods.find(function(x){return x.id===pid;})||{name:pid};
+        return ' · '+p.name+'  이미 '+prevQty[pid]+'개 + 이번 '+S.cart[pid]+'개 = '+(prevQty[pid]+S.cart[pid])+'개';
+      }).join('\n')+'\n\n';
+    }
+    msg+='이번 발주는 앞의 주문에 "추가"로 더해집니다.\n[확인] 추가 주문으로 보내기\n[취소] 장바구니 다시 확인하기';
+    if(!confirm(msg)) return;
+  }
   _submitting = true;
   var btn=document.getElementById('order-btn');
   btn.disabled=true; btn.textContent='발주 중...';

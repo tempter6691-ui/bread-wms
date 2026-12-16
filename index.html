@@ -6473,6 +6473,34 @@ async function ecEditPrice(i){
   });
   toast('단가 변경: '+r.clientName+' · '+r.prodName+' → '+price.toLocaleString()+'원', 'ok');
 }
+// 2026-12-16 추가: 전송 미리보기에서 거래처코드(이카운트 거래처코드)도 클릭해서 바로 수정
+// 저장 위치: clients 문서의 ecountCode (거래처 관리 화면과 같은 값). 같은 거래처의 다른 날짜 행도 같이 바뀜.
+function ecCustCellHtml(r, i){
+  if (!r.clientId) return r.CUST || '없음';
+  return '<span onclick="ecEditCust('+i+')" title="클릭해서 거래처코드 수정" style="cursor:pointer;border-bottom:1px dashed #94a3b8;">'+(r.CUST||'없음')+' <span style="font-size:.7rem;opacity:.55;">✏️</span></span>';
+}
+async function ecEditCust(i){
+  var rows = window._ecRows || [], r = rows[i]; if (!r || !r.clientId) return;
+  var input = prompt('['+r.clientName+'] 이카운트 거래처코드\n지금: '+(r.CUST||'없음')+'\n\n새 코드를 입력해주세요 (이카운트 거래처 등록 코드와 똑같이).\n※ 거래처 관리에도 그대로 저장돼서 앞으로 계속 이 코드로 나갑니다.', r.CUST||'');
+  if (input === null) return;
+  var code = String(input).replace(/\s/g,'');
+  if (!code) { alert('코드를 비울 수는 없어요.'); return; }
+  if (code === r.CUST) return;
+  var dup = S.clients.filter(function(c){ return c.id !== r.clientId && String(c.ecountCode||'') === code; });
+  if (dup.length && !confirm('⚠️ 이 코드는 이미 다른 거래처에 등록돼 있어요:\n'+dup.map(function(c){return ' · '+c.name+' ('+c.id+')';}).join('\n')+'\n\n그래도 '+r.clientName+'에 이 코드를 넣을까요?')) return;
+  try {
+    await db.collection('clients').doc(r.clientId).update({ ecountCode: code });
+  } catch(e){ alert('거래처코드 저장 실패: '+e.message); return; }
+  var c = S.clients.find(function(x){ return x.id === r.clientId; }); if (c) c.ecountCode = code;
+  rows.forEach(function(x, j){
+    if (x.clientId !== r.clientId) return;
+    x.CUST = code;
+    var td = document.querySelector('.ec-cust-cell[data-i="'+j+'"]');
+    if (td) { td.innerHTML = ecCustCellHtml(x, j); td.style.color = '#333'; td.style.background = '#ecfdf5'; td.parentNode.style.background = x.PRICE ? '' : '#fffbeb'; }
+  });
+  toast('거래처코드 변경: '+r.clientName+' → '+code, 'ok');
+}
+
 function priceEditLink(r, refreshName, label){
   if (!r.pid || !r.clientId) return label;
   var a = function(s){ return esc(String(s||'')).replace(/"/g,'&quot;'); };
@@ -6666,7 +6694,7 @@ async function ecPreview() {
       html+='<tr'+warn+'>'+
         '<td style="padding:.35rem .6rem;">'+r.IO_DATE.slice(0,4)+'-'+r.IO_DATE.slice(4,6)+'-'+r.IO_DATE.slice(6,8)+'</td>'+
         '<td style="padding:.35rem .6rem;">'+r.clientName+'</td>'+
-        '<td style="padding:.35rem .6rem;color:'+(r.CUST?'#333':'#dc2626')+';">'+(r.CUST||'없음')+'</td>'+
+        '<td class="ec-cust-cell" data-i="'+ri+'" style="padding:.35rem .6rem;color:'+(r.CUST?'#333':'#dc2626')+';">'+ecCustCellHtml(r,ri)+'</td>'+
         '<td style="padding:.35rem .6rem;">'+r.prodName+'</td>'+
         '<td style="padding:.35rem .6rem;">'+r.PROD_CD+'</td>'+
         '<td style="padding:.35rem .6rem;text-align:right;">'+qtyDisp+'</td>'+
