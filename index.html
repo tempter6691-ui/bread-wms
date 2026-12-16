@@ -6451,10 +6451,12 @@ function askPrice(clientName, prodName, cur){
   if (!isFinite(price) || price <= 0) { alert('0보다 큰 숫자로 입력해주세요.'); return null; }
   return price;
 }
+// 2026-12-16: 부가세 포함 단가 거래처 (clients.vatIncluded=true) — 저장 단가가 VAT 포함 금액
+function isVatInclClient(r){ var c=(S.clients||[]).find(function(x){return x.id===r.clientId;}); return !!(c&&c.vatIncluded); }
 function ecPriceCellHtml(r, i){
   if (!r.pid || !r.clientId) return r.PRICE ? r.PRICE.toLocaleString() : '확인필요';
   if (!r.PRICE) return '<button class="btn btn-gray btn-sm" style="padding:.1rem .45rem;font-size:.72rem;color:#d97706;" onclick="ecEditPrice('+i+')">💰 입력</button>';
-  return '<span onclick="ecEditPrice('+i+')" title="클릭해서 단가 수정" style="cursor:pointer;border-bottom:1px dashed #94a3b8;">'+r.PRICE.toLocaleString()+' <span style="font-size:.7rem;opacity:.55;">✏️</span></span>';
+  return '<span onclick="ecEditPrice('+i+')" title="클릭해서 단가 수정" style="cursor:pointer;border-bottom:1px dashed #94a3b8;">'+r.PRICE.toLocaleString()+(isVatInclClient(r)?' <span style="font-size:.65rem;color:#2563eb;">VAT포함</span>':'')+' <span style="font-size:.7rem;opacity:.55;">✏️</span></span>';
 }
 async function ecEditPrice(i){
   var rows = window._ecRows || [], r = rows[i]; if (!r) return;
@@ -6729,8 +6731,16 @@ function ecExportExcel(onlyClient) {
 
     var qty = r.QTY || 0;
     var price = r.PRICE || 0;
-    var supply = Math.round(qty * price);      // 공급가액 (자동계산 안 되므로 직접 채움)
-    var vat = Math.round(supply * 0.1);         // 부가세
+    var vatIncl = isVatInclClient(r);
+    var supply, vat, unitEx = price, unitIn = '';
+    if (vatIncl) {                                // 부가세 포함 거래처: 합계 = 수량×단가, 그 안에서 공급가/부가세 분리
+      var total = Math.round(qty * price);
+      supply = Math.round(total / 1.1); vat = total - supply;
+      unitEx = Math.round(price / 1.1 * 100) / 100; unitIn = price;
+    } else {
+      supply = Math.round(qty * price);         // 공급가액 (자동계산 안 되므로 직접 채움)
+      vat = Math.round(supply * 0.1);           // 부가세
+    }
 
     return {
       '일자': r.IO_DATE,                         // YYYYMMDD — 업로드 전 이카운트 날짜 형식과 맞는지 한번 확인해주세요
@@ -6747,8 +6757,8 @@ function ecExportExcel(onlyClient) {
       '품목코드': r.PROD_CD,
       '품목명': r.prodName,
       '수량': qty,
-      '단가': price,
-      '단가(vat포함)': '',
+      '단가': unitEx,
+      '단가(vat포함)': unitIn,
       '외화금액': '',
       '공급가액': supply,
       '부가세': vat,
@@ -6969,6 +6979,8 @@ function bmExportExcel(onlyClient) {
     var no = 1;
     var sheetRows = byClient[clientName].map(function(r){
       var qty = r.QTY || 0, price = r.PRICE || 0;
+      var bmAmt = Math.round(qty * price);
+      if (isVatInclClient(r)) { bmAmt = Math.round(bmAmt / 1.1); price = Math.round(price / 1.1 * 100) / 100; } // 이카운트 공급가와 맞춤
       return {
         '품목코드': r.PROD_CD,
         'No': no++,
@@ -6976,7 +6988,7 @@ function bmExportExcel(onlyClient) {
         '수량': qty,
         '규격': r.unit || '',
         '단가': price,
-        '금액': Math.round(qty * price),
+        '금액': bmAmt,
         '할인율': 0,
         '비고': (!r.PRICE ? '⚠단가확인필요' : '')
       };
