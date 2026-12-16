@@ -311,6 +311,10 @@ function playBeep(kind){
       // 품목 완료 — 경쾌한 상승 2음 (딩동)
       tone(880, 0,    0.14, 'sine', 0.3);
       tone(1318,0.12, 0.18, 'sine', 0.3);
+    } else if(kind==='error'){
+      // 코드 없음 / 이미 완료 — 낮은 '삐-삐'
+      tone(300, 0, 0.18, 'square', 0.25);
+      tone(300, 0.25, 0.18, 'square', 0.25);
     } else if(kind==='wrongItem'){
       // 출고지시서에 없는 물품 스캔 — 사이렌처럼 높낮이 반복되는 경고음
       for(var i=0;i<3;i++){
@@ -322,14 +326,18 @@ function playBeep(kind){
 }
 
 // ── QR 스캔 (2026-08-31 추가) ────────────────────────────
+var _QR_KO={'ㅂ':'Q','ㅈ':'W','ㄷ':'E','ㄱ':'R','ㅅ':'T','ㅛ':'Y','ㅕ':'U','ㅑ':'I','ㅐ':'O','ㅔ':'P','ㅁ':'A','ㄴ':'S','ㅇ':'D','ㄹ':'F','ㅎ':'G','ㅗ':'H','ㅓ':'J','ㅏ':'K','ㅣ':'L','ㅋ':'Z','ㅌ':'X','ㅊ':'C','ㅍ':'V','ㅠ':'B','ㅜ':'N','ㅡ':'M','ㅃ':'Q','ㅉ':'W','ㄸ':'E','ㄲ':'R','ㅆ':'T','ㅒ':'O','ㅖ':'P'};
+function qrFixHangul(q){ if(!/[ㄱ-ㅣ]/.test(q)) return q; return q.replace(/[ㄱ-ㅣ]/g,function(c){ return _QR_KO[c]||c; }); }
 async function scanInCard(clientName, inputId) {
   var inp = document.getElementById(inputId);
   if(!inp) return;
   var qr = (inp.value||'').trim(); inp.value='';
+  // 2026-12-16: 한글 입력 상태에서 스캐너가 찍으면 H6→ㅗ6 처럼 들어와 '코드 없음'이 되던 문제 → 영문으로 되돌림
+  qr = qrFixHangul(qr);
   if(!qr) return;
 
-  var p = prods.find(function(x){ return x.qr===qr || x.id===qr; });
-  if(!p){ showScanMsg(clientName, '❌ 코드 없음: '+qr, 'err'); return; }
+  var p = prods.find(function(x){ return x.qr===qr || x.id===qr; }) || prods.find(function(x){ return (x.qr||'').toUpperCase()===qr.toUpperCase(); });
+  if(!p){ showScanMsg(clientName, '❌ 코드 없음: '+qr, 'err'); playBeep('error'); return; }
 
   // 2026-10-26 수정: 화면에 들고 있던 옛 목록 대신 서버 최신값 기준으로 그 품목만 +1 (txUpdateItem)
   var res;
@@ -343,7 +351,7 @@ async function scanInCard(clientName, inputId) {
     });
   } catch(e){ showScanMsg(clientName, '❌ 저장 오류: '+e.message, 'err'); return; }
   if(!res.ok){
-    if(res.reason==='ALREADY_DONE'){ showScanMsg(clientName, '⛔ '+p.name+' 이미 완료!', 'err'); }
+    if(res.reason==='ALREADY_DONE'){ showScanMsg(clientName, '⛔ '+p.name+' 이미 완료!', 'err'); playBeep('wrongItem'); }
     else { showScanMsg(clientName, '🚨 '+p.name+' 은(는) 이 거래처 목록에 없어요!', 'err'); playBeep('wrongItem'); }
     return;
   }
