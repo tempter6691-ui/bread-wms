@@ -6736,7 +6736,7 @@ function ecExportExcel(onlyClient) {
     if (vatIncl) {                                // 부가세 포함 거래처: 합계 = 수량×단가, 그 안에서 공급가/부가세 분리
       var total = Math.round(qty * price);
       supply = Math.round(total / 1.1); vat = total - supply;
-      unitEx = Math.round(price / 1.1 * 100) / 100; unitIn = price;
+      unitEx = price; unitIn = price;   // 2026-12-17: 단가 칸도 부가세 포함 금액 그대로 (공급가액/부가세만 합계에서 분리)
     } else {
       supply = Math.round(qty * price);         // 공급가액 (자동계산 안 되므로 직접 채움)
       vat = Math.round(supply * 0.1);           // 부가세
