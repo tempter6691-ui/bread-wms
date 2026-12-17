@@ -6738,8 +6738,10 @@ function ecExportExcel(onlyClient) {
       supply = Math.round(total / 1.1); vat = total - supply;
       unitEx = price; unitIn = price;   // 2026-12-17: 단가 칸도 부가세 포함 금액 그대로 (공급가액/부가세만 합계에서 분리)
     } else {
-      supply = Math.round(qty * price);         // 공급가액 (자동계산 안 되므로 직접 채움)
-      vat = Math.floor(supply * 0.1 + 1e-9);    // 부가세 — 2026-12-17: 이카운트처럼 원 단위 절사 (15,455→1,545, 합계 17,000)
+      // 2026-12-17: 합계(부가세 포함)를 먼저 원 단위로 맞추고 거기서 공급가액을 빼서 부가세 계산
+      // → 단가가 15,454.55처럼 부가세 뺀 값이어도 합계가 17,000/34,000으로 딱 떨어짐
+      supply = Math.round(qty * price);         // 공급가액
+      vat = Math.round(qty * price * 1.1) - supply; // 부가세 = 합계 − 공급가액
     }
 
     return {
